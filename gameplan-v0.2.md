@@ -540,11 +540,17 @@ Variant B (the static ELF loader/jump in §2.4 step 5) remains **available but u
 
 ---
 
-### 9.6 Proposed commits — PLANNED, NOT YET EXECUTED
+### 9.6 Proposed commits — ✅ EXECUTED 2026-11-21
 
-> **Do not re-derive this.** Working-tree state as of 2026-11-21 end-of-session: **13 modified + 4 untracked = 17 files**, all legitimate Phase 1 work. A pre-flight check confirmed **no item from the §8 never-commit list** (`local.properties`, `.env`, `debug.keystore`, `.cxx/`, `build/`, `native/kestrel_sandbox_rust/target/`) appears in `git status`. `gradlew` is `100755` in the index **and** executable on disk.
+> **✅ ALL THREE COMMITTED in order on 2026-11-21** — `git status --porcelain` was **empty** immediately afterwards (post-commit sanity passed).
 >
-> **NOT YET COMMITTED.** Run these three in order.
+> | # | SHA | Subject | Files |
+> | :-- | :--- | :--- | :-- |
+> | 1 | `b5e2782` | `feat(phase1): add kestrel_init bootstrap launcher and wire nativeLibraryDir` | 15 |
+> | 2 | `faf1d55` | `chore: ignore native CMake build output` | 1 (`.gitignore`) |
+> | 3 | `9494c67` | `docs(gameplan): record Phase 1 results, D1-D11 deviations, retire AI Studio cloud rules` | 1 (`gameplan-v0.2.md`) |
+>
+> **Deviation from this plan:** commit *bodies* differ from the planned "suggested body text" below — `b5e2782`'s body adds a verified-on-device paragraph and writes "section 2.5" where the plan says "§2.5"; `faf1d55` and `9494c67` have entirely different bodies. **Subjects and file sets match the plan exactly.** Pre-commit state was **13 modified + 4 untracked = 17 files**; the pre-flight confirmed no §8 never-commit item appeared in `git status`, and `gradlew` was `100755` in the index and executable on disk. The file tables below are the historical record of what each commit contained — **do not re-run them.**
 
 **Commit 1 — `feat(phase1): add kestrel_init bootstrap launcher and wire nativeLibraryDir`**
 
@@ -578,11 +584,9 @@ Variant B (the static ELF loader/jump in §2.4 step 5) remains **available but u
 | :--- | :--- |
 | `gameplan-v0.2.md` | Revision 3: §0 baseline row, **§0.2 D1–D11**, §2.3 marked done, **§2.6 completion record**, §8 checklist ✅ PASSED, §8 rules 5→3 + scope rationale, §9.1/§9.3/§9.4/§9.5 |
 
-*(Alternative if a 2-commit history is preferred: fold Commit 2 into Commit 1. Keep Commit 3 separate — code and doc review differently.)*
+**Post-commit sanity:** ✅ verified — `git status --porcelain` returned empty after `9494c67`.
 
-**Post-commit sanity:** `git status --porcelain` should return **empty**. If anything remains, investigate before considering the session closed.
-
-**Suggested body text for Commit 1:**
+**Planned body text for Commit 1 (retained for history — NOT what was actually committed; see deviation note above):**
 ```
 Phase 1: make the guest bootstrap launcher reachable and survivable.
 
