@@ -9,9 +9,13 @@ This document is the engineering and local-build blueprint for taking **KestrelV
 > - **Android OS Security (`targetSdk 36`):** Android 10+ marks app data directories (`filesDir`, i.e., `app_data_file`) as **`noexec`** under SELinux. Running real guest ELF binaries requires specific local packaging strategies detailed in **Phase 1** below.
 > - **AI Studio is retired from this project permanently** — KestrelVM's scope (a fully rooted Android VM for users) is prohibited by Google Play Store policy, so no Play-compliant cloud build can exist. **Distribution is an open-source `.apk` on GitHub, sideloaded by the user.** The old AI Studio cloud rules have been reduced to 3 local hygiene rules (see **Section 8**).
 
-> **Revision 3 note (current)**
+> **Revision 4 note (current)**
 >
-> **Phase 1 (§2) is COMPLETE and verified on device (2026-11-21).** Sections 0, 1, 2, 8, 9 are updated with real results. New section **§2.6** carries the full completion record, test output, and the **D1–D11 deviations log**. Sections 3–7 remain unchanged roadmap. **Read §2.6 then §9 first** if picking this work up cold.
+> **Phase 2 (§3) has been RE-PLANNED — §9.7 is the authoritative execution plan**: four settled decisions (D2.1–D2.4), eight survey findings that correct §3's assumptions (**R1–R8**, including: deny-by-default was never actually implemented — R3; `SECCOMP_RET_TRACE` is entry-only — R1), and the slice sequence **S1–S8** with per-slice gates. Phase 1 (§2) remains COMPLETE and verified on device (2026-11-21, record in §2.6). **Read §9.7 then §2.6** if picking this work up cold.
+>
+> **Revision 3 note (superseded)**
+>
+> **Phase 1 (§2) is COMPLETE and verified on device (2026-11-21).** Sections 0, 1, 2, 8, 9 are updated with real results. New section **§2.6** carries the full completion record, test output, and the **D1–D11 deviations log**. Sections 3–7 remain unchanged roadmap.
 >
 > **Revision 2 note (superseded)**
 >
@@ -268,7 +272,7 @@ private external fun nativeBootSandbox(vmId: String, rootfsDir: String, nativeLi
 
 **`kestrel_init.c` control flow:** validate argv (exit 64) → reject `..` / `realpath` / `chdir` (exit 65) → `prctl(PR_SET_PDEATHSIG, SIGKILL)` + `getppid()==1` bail (exit 65) → **unconditional 12-path survey via `access()`, logged through `__android_log_print(ANDROID_LOG_INFO, "KestrelInit", ...)` mirrored to stdout/stderr, all before the fd close** → close fds 3–1023 → `while(1) pause()`. Exit codes 66–69 reserved as a comment block for the future ELF loader.
 
-**seccomp posture after D5** (default action is still `SECCOMP_RET_KILL_PROCESS`):
+**seccomp posture after D5** (⚠️ **R3 correction, 2026-11-21:** the default action was *claimed* to be `SECCOMP_RET_KILL_PROCESS`, but the BPF actually fell through to `RET ALLOW` — deny-by-default did not exist until Phase 2 slice S3, see §9.7):
 - New per-arch `LAUNCHER_ALLOW` — aarch64 32, arm 35, x86_64 32, generic 32 entries. Covers bionic libc startup (which runs *before* `main`), the launcher, and liblog.
 - **Still deliberately denied:** `ptrace`, `clone`/`clone3`/`fork`/`vfork`, `mount`/`umount2`, `pivot_root`, `chroot`, `kexec_load`, `delete_module`, `init_module`, `bpf`, `perf_event_open`, `userfaultfd`, `seccomp`.
 - `TRACE_CORE` 11 → **16**: appended `chdir`, `fchdir`, `getcwd`, `newfstatat`/`fstatat64`, `statx` — kept in TRACE (not ALLOW) precisely so **Phase 2 can rewrite/spoof them**.
@@ -285,6 +289,8 @@ private external fun nativeBootSandbox(vmId: String, rootfsDir: String, nativeLi
 ---
 
 ## 3. Phase 2 — Full `ptrace` Syscall Rewrite Engine (`seccomp.rs` + `supervisor.rs`)
+> **⚠️ RE-PLANNED 2026-11-21 — §9.7 is the authoritative Phase 2 plan.**
+> A full source survey found eight corrections to this section's assumptions (**R1–R8** in §9.7): line refs are stale (R2); `SECCOMP_RET_TRACE` fires at entry only, so item 4 needs new dual-stop machinery (R1); deny-by-default was claimed but never implemented (R3 — being fixed as slice S3); and unconditional path rewriting would kill the Phase 1 launcher (R5 — replaced by the existence-guard policy, decision D2.2). The five items below are re-sliced into **S1–S8** with per-slice gates in §9.7.
 
 Right now `supervisor.rs` traces `SECCOMP_RET_TRACE` events and logs `nr` and `arg0`, then resumes the child unmodified. To make an unmodified guest binary believe it is running on its own rooted `/system` and `/data` partitions:
 
@@ -505,8 +511,8 @@ adb logcat -s KestrelInit KestrelSandbox:* KestrelVirtualHAL:* AndroidRuntime:E
 - **v0.2.0 `.so` binaries rebuilt, stripped, installed** on SM-S356V (arm64).
 - **Variant A chosen** — no guest-authored ELF executes (§2.4 step 5 not implemented).
 - **15 files changed**; `gameplan-v0.2.md` additionally modified (this document).
-- **NEXT WORK ITEM: Phase 2 (§3)** — ptrace syscall rewrite engine. This is what closes the §2.5 containment gap. Re-plan at the start; do not run 2→7 straight through (§9.3 #1).
-- **Backlog (not done):** D10 (`NativeEngineBridge.kt:287` fallback counter copy/paste), D11 (misleading `Path Translations` label).
+- **NEXT WORK ITEM: Phase 2 slice S1** — re-plan complete, see **§9.7** (decisions D2.1–D2.4, findings R1–R8, slices S1–S8). Phase 2 is what closes the §2.5 containment gap. Do not run 2→7 straight through (§9.3 #1).
+- **Backlog:** D10 → assigned to Phase 2 slice S8; D11 → assigned to Phase 2 slice S4 (live rewrite counter).
 - **Still true:** use `assembleDebug`/`installDebug`, never `assembleRelease`; `cargo ndk` uses `-P 24`, not `-p 24`.
 
 ### 9.2 AOSP rootfs acquisition (Phase 4 input — researched, not yet downloaded)
@@ -533,9 +539,9 @@ adb logcat -s KestrelInit KestrelSandbox:* KestrelVirtualHAL:* AndroidRuntime:E
 Variant B (the static ELF loader/jump in §2.4 step 5) remains **available but unimplemented**. Enabling it is a separate change that must be explicitly approved, and should only be considered after Phase 2 lands — §2.5 still describes the containment reality.
 
 ### 9.5 Where to start next
-1. Read **§2.6** (what was built + deviations D1–D11), then **§3** (Phase 2 spec).
-2. Phase 2 work items, mapped to current code reality: `SyscallRegs` still holds only `nr`+`arg0` with no setter; `translate_guest_path` is unit-tested but **not wired into the ptrace loop**; `setoptions` still lacks `TRACECLONE|TRACEFORK|TRACEVFORK`; the loop is a single `waitpid(pid, __WALL)` with **no `HashMap<Pid, ProcessState>`**; the supervisor still only logs and resumes (`supervisor.rs` PtraceEvent arm).
-3. The new `TRACE_CORE` entries `chdir`, `fchdir`, `getcwd`, `newfstatat`/`fstatat64`, `statx` were **added specifically as Phase 2 hook points** — wire them first.
+1. ~~Read §2.6 then §3~~ **Done — Phase 2 re-planned. Start at §9.7 (slice S1).**
+2. ~~Phase 2 work items mapped to code reality~~ Superseded by §9.7's R1–R8 findings and S1–S8 slice table (re-derived from source at `5f727b7`).
+3. The new `TRACE_CORE` entries `chdir`, `fchdir`, `getcwd`, `newfstatat`/`fstatat64`, `statx` were **added specifically as Phase 2 hook points** — wire them first (slice S4).
 4. Phase 4 additionally needs D9 resolved (a real AOSP rootfs, §9.2) **and** the §5.0 tar-extraction fixes as a prerequisite.
 
 ---
@@ -611,3 +617,46 @@ Safer variant A: the launcher surveys and pause()s only. No
 guest-authored ELF executes until Phase 2 closes the containment gap
 (gameplan-v0.2.md §2.5).
 ```
+
+---
+
+### 9.7 Phase 2 re-plan (2026-11-21) — AUTHORITATIVE for §3
+
+> Produced by a full source survey at `5f727b7` plus user decisions the same day. **§3's prose is the goal statement; this section is the execution plan.** Where they conflict, this section wins.
+
+#### Decisions (settled — do not re-ask)
+
+| ID | Decision | Choice |
+| :-- | :--- | :--- |
+| D2.1 | `rootEnabled` route to the supervisor loop | **New JNI setter `nativeSetRootEnabled(vmId, bool)` → `AtomicBool` on `SupervisorShared`/`SandboxInstance`.** Supports live post-boot toggles; wire it to the existing UI toggle (`EngineScreen.kt:441` → `updateHardwarePassthrough`), which is DB-only today. No change to the `nativeBootSandbox` signature. |
+| D2.2 | Path-rewrite policy (R5) | **Existence-guard:** rewrite to `vm_sandboxes/<vmId>/...`, but if the translated target does not exist and the original does, keep the original. Keeps the Phase-1 launcher alive and gives observable on-device rewrites today. |
+| D2.3 | Deny-by-default (R3) | **Add the KILL fall-through in Phase 2 itself**, as slice S3 — atomic with (i) `clone`/`clone3`/`fork`/`vfork` added to TRACE (else S6 can never fire), (ii) a `LAUNCHER_ALLOW` completeness audit, (iii) the on-device Phase-1 exit check as the merge gate. |
+| D2.4 | Phase 2 verification (R4/D9) | **Host proofs only:** host unit + fork/ptrace integration tests are Phase 2's Definition of Done; on-device = Phase-1 regression + live counters. The literal §3 exit check (`/system/bin/sh` from rootfs) is **deferred to Phase 4** — D9 (stub rootfs) makes it unrunnable. |
+
+#### Survey findings R1–R8 (corrections to §3 — trust these)
+
+| ID | Finding |
+| :-- | :--- |
+| R1 | `SECCOMP_RET_TRACE` fires at **syscall entry only**, and nothing requests `PTRACE_SYSCALL` today (the `PtraceSyscall` arm in the loop is dead code). Item 4 (exit spoofing) needs new selective dual-stop machinery plus a kernel spike (PTRACE_SYSCALL issued at a SECCOMP stop → exit stop of the same syscall). |
+| R2 | §3 line refs are stale post-Phase-1: `setoptions` is `supervisor.rs:336-339` (not :302-304), the PtraceEvent arm `:350-363` (not :316-333), the loop `:343-394`, single `waitpid` `:349` (not :315), `translate_guest_path` tests `:430-444` (not :397), `read_syscall_regs` at `:131/:156/:181`. |
+| R3 | **Deny-by-default was never implemented.** `build_filter` falls through to `RET ALLOW` (only wrong-arch gets KILL); comments at `seccomp.rs:47-49/:244` and §2.6's "default action is still KILL_PROCESS" were wrong from the start, so `ptrace`/`mount` pass the BPF today. Fixed by slice S3 (D2.3). |
+| R4 | Trace-list gaps: `faccessat2` (bionic's real `access()` accessor) is ALLOW-listed; `execveat`/`openat2` are in no list → ALLOW; `id` needs `getgid/getegid/getresuid/getresgid` trace entries that don't exist (`TRACE_NS_EXTRA` = getuid/geteuid/uname, and only in mode 2); `getcwd`/`statx` results arrive at **syscall exit** → need guest-buffer writes, beyond §3's scratch-cstring helper. |
+| R5 | Unconditional rewriting (§3's literal reading) would kill the Phase-1 launcher (`execve` at `supervisor.rs:318`, `chdir(rootfs)`, host lib loads). → Existence-guard policy, D2.2. |
+| R6 | `translate_guest_path` matches only the 3 exact binder names (`/dev/binder`, `/dev/hwbinder`, `/dev/vndbinder`), not §3's `/dev/binder*` prefix class (e.g. `/dev/binderfs/*` unhandled); also no dirfd≠AT_FDCWD resolution, no guest-cwd handling, and blind mapping would break `/proc`-style pseudo-paths. |
+| R7 | With `TRACECLONE|TRACEFORK|TRACEVFORK` set, the `syscall_traps` counter will also count fork/clone events — label drift to watch in S6 (Phase-1's "traps>0" check unaffected). |
+| R8 | `seccompMode==0` ("PTRACE_SYSCALL") is label-only today (`seccomp_mode_label:233`) — never requests syscall stops. S7 either makes it real or documents it as an alias. |
+
+#### Slices (each lands green: `cargo test --workspace --all-targets`, `cargo build` 0 warnings)
+
+| # | Deliverable | Gate |
+| :-- | :--- | :--- |
+| S1 | 6-arg `SyscallRegs {nr, args[6], sp, ret}` — pure per-arch decode/encode fns + `PTRACE_SETREGSET(NT_PRSTATUS)` writer (+ `NT_ARM_SYSTEM_CALL` for aarch64 nr changes) | host round-trip tests ×3 arches (synthetic buffers) |
+| S2 | new `ptrace_mem.rs` — `read_guest_cstring` (process_vm_readv → PTRACE_PEEKDATA fallback), `write_guest_memory`, scratch-page plan | host integration: fork+trace child, peek/write its buffer |
+| S3 | **seccomp deny-by-default** (D2.3): `RET KILL` fall-through in all arch tables + TRACE += clone/clone3/fork/vfork, getgid/getegid/getresuid/getresgid/capget + R4 list decisions (execveat/openat2/faccessat2) + `LAUNCHER_ALLOW` audit + BPF layout/membership/alignment tests updated | host BPF tests + **on-device Phase-1 exit check** (launcher must survive) |
+| S4 | rewrite wiring in the ptrace loop: `chdir`/`fchdir`/`getcwd` first (the Phase-1 hook points), existence-guard policy (D2.2), live `path_rewrites++` (**fixes D11**) | pure `plan_rewrite` policy tests + on-device counter movement |
+| S5 | remaining path syscalls: openat/faccessat/newfstatat/statx/readlinkat/mkdirat/unlinkat/renameat2/execve (+ R4's execveat/faccessat2 handling) | per-syscall `plan_rewrite` table tests incl. binder mapping |
+| S6 | process tree: `PTRACE_O_TRACECLONE|TRACEFORK|TRACEVFORK`, `waitpid(-1, __WALL)`, `HashMap<Pid, ProcessState>`, `GETEVENTMSG`, loop exits when the map is empty, `stop()` kills every tracked pid | host integration: fork→grandchild both tracked, stop kills both |
+| S7 | exit spoofing + rootEnabled (D2.1): selective dual-stops from SECCOMP entry stops, uid/gid/uname/capget → 0, statx/fstatat/getcwd/utsname buffer patches, new `nativeSetRootEnabled` + `AtomicBool` wired to the UI toggle | host: child `getuid()` → 0; BPF membership tests |
+| S8 | polish: **D10** one-liner (`NativeEngineBridge.kt:287`), telemetry label accuracy (R7/R8), on-device §2.2 checklist re-run | §2.2 checklist green |
+
+**Phase 2 Definition of Done:** host unit + integration tests green for S1–S7, `cargo build` 0 warnings, on-device Phase-1 exit check still green after S3/S4/S8 (state `PTRACE_PID_*`, `Guest ELF Init: Present`, traps > 0, 12-line survey), and live rewrite/spoof counters moving when exercised. The literal §3 exit check waits for Phase 4 (D9, §9.2).
