@@ -1,3 +1,4 @@
+use crate::regs::read_syscall_regs;
 use crate::seccomp;
 use log::{info, warn};
 use nix::sys::ptrace;
@@ -17,12 +18,6 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
-
-#[derive(Debug, Clone)]
-pub struct SyscallRegs {
-    pub nr: u64,
-    pub arg0: u64,
-}
 
 #[derive(Debug)]
 pub struct SupervisorShared {
@@ -125,86 +120,6 @@ fn find_guest_init(rootfs_dir: &str, native_lib_dir: &str) -> Option<String> {
     candidates
         .into_iter()
         .find(|p| is_valid_elf_binary(Path::new(p)))
-}
-
-#[cfg(target_arch = "aarch64")]
-fn read_syscall_regs(pid: Pid) -> Option<SyscallRegs> {
-    let mut regs = [0u64; 34]; // user_pt_regs on aarch64: x0..x30, sp, pc, pstate
-    let mut iov = libc::iovec {
-        iov_base: regs.as_mut_ptr() as *mut c_void,
-        iov_len: std::mem::size_of_val(&regs),
-    };
-    let rc = unsafe {
-        libc::ptrace(
-            libc::PTRACE_GETREGSET,
-            pid.as_raw(),
-            1usize as *mut c_void, // NT_PRSTATUS
-            &mut iov as *mut libc::iovec as *mut c_void,
-        )
-    };
-    if rc == 0 {
-        Some(SyscallRegs {
-            nr: regs[8],   // x8
-            arg0: regs[0], // x0
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(target_arch = "arm")]
-fn read_syscall_regs(pid: Pid) -> Option<SyscallRegs> {
-    let mut regs = [0u32; 18]; // pt_regs on arm
-    let mut iov = libc::iovec {
-        iov_base: regs.as_mut_ptr() as *mut c_void,
-        iov_len: std::mem::size_of_val(&regs),
-    };
-    let rc = unsafe {
-        libc::ptrace(
-            libc::PTRACE_GETREGSET,
-            pid.as_raw(),
-            1usize as *mut c_void, // NT_PRSTATUS
-            &mut iov as *mut libc::iovec as *mut c_void,
-        )
-    };
-    if rc == 0 {
-        Some(SyscallRegs {
-            nr: regs[7] as u64,   // r7
-            arg0: regs[0] as u64, // r0
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn read_syscall_regs(pid: Pid) -> Option<SyscallRegs> {
-    let mut regs = [0u64; 27]; // user_regs_struct on x86_64
-    let mut iov = libc::iovec {
-        iov_base: regs.as_mut_ptr() as *mut c_void,
-        iov_len: std::mem::size_of_val(&regs),
-    };
-    let rc = unsafe {
-        libc::ptrace(
-            libc::PTRACE_GETREGSET,
-            pid.as_raw(),
-            1usize as *mut c_void, // NT_PRSTATUS
-            &mut iov as *mut libc::iovec as *mut c_void,
-        )
-    };
-    if rc == 0 {
-        Some(SyscallRegs {
-            nr: regs[15],   // orig_rax
-            arg0: regs[14], // rdi
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
-fn read_syscall_regs(_pid: Pid) -> Option<SyscallRegs> {
-    None
 }
 
 /// Launches the ptrace + seccomp-bpf container supervisor for `vm_id`.
@@ -356,7 +271,7 @@ pub fn spawn_supervisor(
                                 p.as_raw(),
                                 name,
                                 regs.nr,
-                                regs.arg0
+                                regs.args[0]
                             ));
                         }
                         let _ = ptrace::cont(p, None);
