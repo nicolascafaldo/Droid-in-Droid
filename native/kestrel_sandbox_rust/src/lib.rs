@@ -1,4 +1,5 @@
 mod binder_proxy;
+mod ptrace_mem;
 mod regs;
 mod seccomp;
 mod supervisor;
