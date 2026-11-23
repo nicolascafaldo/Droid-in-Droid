@@ -11,7 +11,7 @@ This document is the engineering and local-build blueprint for taking **KestrelV
 
 > **Revision 4 note (current)**
 >
-> **Phase 2 (§3) has been RE-PLANNED — §9.7 is the authoritative execution plan**: four settled decisions (D2.1–D2.4), eight survey findings that correct §3's assumptions (**R1–R8**, including: deny-by-default was never actually implemented — R3; `SECCOMP_RET_TRACE` is entry-only — R1), and the slice sequence **S1–S8** with per-slice gates (**S1 complete** at `2c50f6e`), plus carry-forward implementation gotchas for later slices. Phase 1 (§2) remains COMPLETE and verified on device (2026-11-21, record in §2.6). **Read §9.7 then §2.6** if picking this work up cold.
+> **Phase 2 (§3) has been RE-PLANNED — §9.7 is the authoritative execution plan**: four settled decisions (D2.1–D2.4), eight survey findings that correct §3's assumptions (**R1–R8**, including: deny-by-default was never actually implemented — R3; `SECCOMP_RET_TRACE` is entry-only — R1), and the slice sequence **S1–S8** with per-slice gates (**S1–S2 complete** at `2c50f6e`, `dace652`), plus carry-forward implementation gotchas for later slices. Phase 1 (§2) remains COMPLETE and verified on device (2026-11-21, record in §2.6). **Read §9.7 then §2.6** if picking this work up cold.
 >
 > **Revision 3 note (superseded)**
 >
@@ -507,11 +507,11 @@ adb logcat -s KestrelInit KestrelSandbox:* KestrelVirtualHAL:* AndroidRuntime:E
 ### 9.1 Current status snapshot
 - **PHASE 1 (§2) IS COMPLETE.** Implemented and verified on device 2026-11-21 — full record, test output, and deviations in **§2.6**.
 - Exit check green: `PTRACE_PID_26921`, `Guest ELF Init: Present`, `Syscall Traps: 200`, survey logged, `libkestrel_init.so` extracted executable.
-- Tests: `cargo test` **20/20** after S1 (Phase 1 record was 10/10), `testDebugUnitTest` **12/12**, `cargo build` 0 warnings. Static checks: 6/10/0 `Java_*` exports, `init` = `DYN`, 16 KB aligns.
+- Tests: `cargo test` **26/26** after S2 (Phase 1 record was 10/10; 20 after S1), `testDebugUnitTest` **12/12**, `cargo build` 0 warnings. Static checks: 6/10/0 `Java_*` exports, `init` = `DYN`, 16 KB aligns.
 - **v0.2.0 `.so` binaries rebuilt, stripped, installed** on SM-S356V (arm64).
 - **Variant A chosen** — no guest-authored ELF executes (§2.4 step 5 not implemented).
 - **15 files changed**; `gameplan-v0.2.md` additionally modified (this document).
-- **NEXT WORK ITEM: Phase 2 slice S2** (`ptrace_mem.rs`) — S1 landed at `2c50f6e`; gotchas in §9.7. Re-plan is complete: **§9.7** (decisions D2.1–D2.4, findings R1–R8, slices S1–S8). Phase 2 is what closes the §2.5 containment gap. Do not run 2→7 straight through (§9.3 #1).
+- **NEXT WORK ITEM: Phase 2 slice S3** (seccomp deny-by-default) — S1 at `2c50f6e`, S2 at `dace652`; gotchas in §9.7. Re-plan is complete: **§9.7** (decisions D2.1–D2.4, findings R1–R8, slices S1–S8). S3 is atomic: KILL fall-through + clone/clone3/fork/vfork → TRACE + `LAUNCHER_ALLOW` audit + on-device Phase-1 exit-check gate. Phase 2 is what closes the §2.5 containment gap. Do not run 2→7 straight through (§9.3 #1).
 - **Backlog:** D10 → assigned to Phase 2 slice S8; D11 → assigned to Phase 2 slice S4 (live rewrite counter).
 - **Still true:** use `assembleDebug`/`installDebug`, never `assembleRelease`; `cargo ndk` uses `-P 24`, not `-p 24`.
 
@@ -539,7 +539,7 @@ adb logcat -s KestrelInit KestrelSandbox:* KestrelVirtualHAL:* AndroidRuntime:E
 Variant B (the static ELF loader/jump in §2.4 step 5) remains **available but unimplemented**. Enabling it is a separate change that must be explicitly approved, and should only be considered after Phase 2 lands — §2.5 still describes the containment reality.
 
 ### 9.5 Where to start next
-1. ~~Read §2.6 then §3~~ **Done — Phase 2 re-planned. Start at §9.7 — current status: S1 done (`2c50f6e`), next open slice: S2.**
+1. ~~Read §2.6 then §3~~ **Done — Phase 2 re-planned. Start at §9.7 — current status: S1–S2 done (`2c50f6e`, `dace652`), next open slice: S3 (deny-by-default, atomic).**
 2. ~~Phase 2 work items mapped to code reality~~ Superseded by §9.7's R1–R8 findings and S1–S8 slice table (re-derived from source at `5f727b7`).
 3. The new `TRACE_CORE` entries `chdir`, `fchdir`, `getcwd`, `newfstatat`/`fstatat64`, `statx` were **added specifically as Phase 2 hook points** — wire them first (slice S4).
 4. Phase 4 additionally needs D9 resolved (a real AOSP rootfs, §9.2) **and** the §5.0 tar-extraction fixes as a prerequisite.
@@ -651,7 +651,7 @@ guest-authored ELF executes until Phase 2 closes the containment gap
 | # | Deliverable | Gate |
 | :-- | :--- | :--- |
 | ✅ **S1 — done, `2c50f6e`** | 6-arg `SyscallRegs {nr, args[6], sp, ret}` — pure per-arch decode/encode fns in new `regs.rs` + `PTRACE_SETREGSET(NT_PRSTATUS)` writer (+ `NT_ARM_SYSTEM_CALL` helper for aarch64 nr changes) | host round-trip + slot-pinning tests ×3 arches, **20/20 green**, incl. a live host fork/GET→SET→GET ptrace stretch test; 3× `libkestrel_sandbox.so` rebuilt (6 `Java_` exports, 16 KB aligns) |
-| S2 | new `ptrace_mem.rs` — `read_guest_cstring` (process_vm_readv → PTRACE_PEEKDATA fallback), `write_guest_memory`, scratch-page plan | host integration: fork+trace child, peek/write its buffer |
+| ✅ **S2 — done, `dace652`** | new `ptrace_mem.rs` — `read_guest_memory`/`read_guest_cstring` (process_vm_readv → PTRACE_PEEKDATA fallback, page-clamped 256-byte chunks, 4 KiB cap, UTF-8 checked), `write_guest_memory` (process_vm_writev → POKEDATA), `write_guest_scratch_cstring` (below-`sp` slots 4096/512/256, 16-byte aligned) | host fork+trace child: both read paths, both write paths, unaligned access, unmapped-address error, scratch round-trip; **26/26 green**, `cargo build` 0 warnings; 3× `libkestrel_sandbox.so` rebuilt/stripped (6 `Java_` exports, aligns 0x4000/0x1000/0x4000, hal/init byte-identical) |
 | S3 | **seccomp deny-by-default** (D2.3): `RET KILL` fall-through in all arch tables + TRACE += clone/clone3/fork/vfork, getgid/getegid/getresuid/getresgid/capget + R4 list decisions (execveat/openat2/faccessat2) + `LAUNCHER_ALLOW` audit + BPF layout/membership/alignment tests updated | host BPF tests + **on-device Phase-1 exit check** (launcher must survive) |
 | S4 | rewrite wiring in the ptrace loop: `chdir`/`fchdir`/`getcwd` first (the Phase-1 hook points), existence-guard policy (D2.2), live `path_rewrites++` (**fixes D11**) | pure `plan_rewrite` policy tests + on-device counter movement |
 | S5 | remaining path syscalls: openat/faccessat/newfstatat/statx/readlinkat/mkdirat/unlinkat/renameat2/execve (+ R4's execveat/faccessat2 handling) | per-syscall `plan_rewrite` table tests incl. binder mapping |
@@ -665,5 +665,14 @@ guest-authored ELF executes until Phase 2 closes the containment gap
 2. **On aarch64/arm the `args[0]`↔`ret` alias is real (x0/r0): writing `args[0]` alone does NOT move x0/r0** — any code setting a syscall return value must set **both** `args[0]` and `ret` (encode writes `ret` into the shared slot). Pinned by the test `shared_x0_r0_arg0_ret_slot_is_written_from_ret`. On x86_64 they are independent slots (`arg0`=rdi=`regs[14]`, `ret`=rax=`regs[10]`).
 3. `regs.rs`'s writers (`set_syscall_regs`, the `NT_ARM_SYSTEM_CALL` helper) are **unused until S4/S5** and deliberately carry `#![cfg_attr(not(test), allow(dead_code))]` (mirrors `seccomp.rs`). Keep it until they're wired — `cargo build` must stay 0 warnings.
 4. **`cargo test` baseline is now 20, not 10** (10 Phase-1 tests + 10 S1 tests). The "10/10" in §9.1 below is the Phase 1 record.
+
+#### Carry-forward gotchas from S2 — read before S4/S5
+
+1. **API:** `read_guest_memory(pid, addr, &mut buf) -> Result<usize, MemError>`, `read_guest_cstring(pid, addr) -> Result<String, MemError>`, `write_guest_memory(pid, addr, &[u8]) -> Result<(), MemError>`, `write_guest_scratch_cstring(pid, sp, &str) -> Result<usize, MemError>` (returns the slot address). `MemError` = `Io` / `Unmapped` / `NotNulTerminated` / `InvalidUtf8` / `InteriorNul`. Paths are rejected (not lossily converted) if not valid UTF-8.
+2. **All helpers require the target to be ptrace-stopped.** Call them from the entry stop; they never stop/resume the child. `read_guest_cstring` reads 256-byte chunks **clamped to page boundaries**, so a valid string ending near the end of a mapped page succeeds; a string that genuinely continues into an unmapped page returns `Unmapped`. Do not "simplify" the clamp away.
+3. **Scratch policy is deliberate:** try `sp - [4096, 512, 256]`, each aligned down to 16 bytes, on the *stopped thread's own stack VMA* (never another thread's stack); 256 clears the 128-byte aarch64/arm red zone. A dedicated mapped scratch page is deferred to S7's syscall-injection work. **S4/S5 must handle `Err` by leaving the syscall unmodified — never update the pointer register unless the scratch write succeeded.**
+4. The helpers are **dead code in release builds until S4/S5** (`#![cfg_attr(not(test), allow(dead_code))]`); the rebuilt `.so` is byte-identical across the S2 amend because the optimizer strips them. `cargo build` must stay 0 warnings.
+5. Too-long scratch paths return `MemError::Io(ErrorKind::InvalidInput)` (there is no dedicated too-long variant); interior NULs return `InteriorNul`.
+6. **`cargo test` baseline is now 26** (20 after S1 + 6 S2), not 20.
 
 **Phase 2 Definition of Done:** host unit + integration tests green for S1–S7, `cargo build` 0 warnings, on-device Phase-1 exit check still green after S3/S4/S8 (state `PTRACE_PID_*`, `Guest ELF Init: Present`, traps > 0, 12-line survey), and live rewrite/spoof counters moving when exercised. The literal §3 exit check waits for Phase 4 (D9, §9.2).
