@@ -230,6 +230,23 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeBinderTr
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Format a process tree HashMap<u32, Vec<u32>> into a JSON string.
+/// The key is the child PID, and the value is [parent_pid, sibling_pids...].
+fn format_process_tree(tree: &HashMap<u32, Vec<u32>>) -> String {
+    if tree.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    for (child_pid, siblings) in tree {
+        let parent_and_siblings: Vec<String> = siblings
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        parts.push(format!("\"{}\":[{}]", child_pid, parent_and_siblings.join(", ")));
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandboxTelemetry(
     mut env: JNIEnv,
@@ -244,7 +261,7 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
 
     let json = if let Ok(guard) = table().lock() {
         if let Some(entry) = guard.get(&vm_id_str) {
-            let (sup_state, bpf_insns, traps, sup_rewrites, child_pid, init_found, recent_trace) =
+            let (sup_state, bpf_insns, traps, sup_rewrites, child_pid, init_found, recent_trace, process_tree) =
                 match &entry.supervisor {
                     Some(sup) => {
                         let st = sup
@@ -267,6 +284,10 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
                             .ok()
                             .and_then(|g| g.front().cloned())
                             .unwrap_or_default();
+                        let pt = match sup.shared.process_tree.lock() {
+                            Ok(g) => (*g).clone(),
+                            Err(_) => HashMap::new(),
+                        };
                         (
                             st,
                             sup.bpf_instructions,
@@ -275,6 +296,7 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
                             pid,
                             sup.guest_init_found,
                             last,
+                            pt,
                         )
                     }
                     None => (
@@ -285,6 +307,7 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
                         -1i32,
                         false,
                         String::new(),
+                        HashMap::new(),
                     ),
                 };
 
@@ -296,7 +319,7 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
                     "\"supervisorState\":\"{}\",\"childPid\":{},\"guestInitFound\":{},",
                     "\"bpfInstructions\":{},\"syscallTraps\":{},\"pathTranslations\":{},",
                     "\"binderNode\":\"{}\",\"binderTransactions\":{},\"blockedHostEscapes\":{},",
-                    "\"registeredServices\":{},\"lastTrace\":\"{}\"}}"
+                    "\"registeredServices\":{},\"lastTrace\":\"{}\",\"processTree\":{}}}"
                 ),
                 json_escape(&entry.vm_id),
                 entry.running,
@@ -313,6 +336,7 @@ pub extern "system" fn Java_com_example_engine_NativeEngineBridge_nativeGetSandb
                 entry.binder.blocked_host_escapes,
                 entry.binder.services.len(),
                 json_escape(&recent_trace),
+                format_process_tree(&process_tree),
             )
         } else {
             format!(

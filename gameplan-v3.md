@@ -68,7 +68,7 @@ This document is the authoritative engineering and local-build blueprint for Kes
   *   **S3** (`supervisor.rs`): `SECCOMP_RET_TRACE` handler rewrites guest paths via `translate_guest_path` and spoofs UID/GID=0 return values for identity syscalls. Wires the supervisor to intercept, translate, and resume with modified registers. The `path_rewrites` atomic counter tracks each rewrite; identity spoofing writes `ret=0` so the guest sees unprivileged identity.
   *   **S4** (`binder_daemon.rs`): Live binder daemon with Unix domain socket proxy at `<rootfs>/dev/binder_proxy.sock` that routes `BC_TRANSACTION` packets through the `BinderRouter`. Supports `BC_PING`, `BC_CHECK_SERVICE`, `BC_LIST_SERVICES`, `BC_GET_METRICS`, and `BC_ADD_SERVICE` transaction codes. Includes `start()`/`stop()` methods and a client handler thread.
 *   **Remaining Work:**
-  *   **S5** (`binder_daemon.rs`): Live binder daemon with service name resolution via `CHECK_SERVICE` and `BC_TRANSACTION` ioctl support. Routes `servicemanager`/`SurfaceFlinger` packets. Subsequent slices S6–S8 will follow in order.
+  *   **S5** (`binder_daemon.rs`): Live binder daemon with service name resolution via `CHECK_SERVICE` and `BC_TRANSACTION` ioctl support. Routes `servicemanager`/`SurfaceFlinger` packets. Subsequent slices S7–S8 will follow in order.
 *   **Next Focus:** **Phase 2 slice S7** — Process-tree tracking across `clone`/`clone3` with parent-child relationship maintenance and telemetry exposure. Subsequent slice S8 will follow in order.
 
 ## 4. Phase 3 — Live Userspace Binder Daemon & `servicemanager`
