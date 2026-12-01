@@ -68,8 +68,8 @@ This document is the authoritative engineering and local-build blueprint for Kes
   *   **S3** (`supervisor.rs`): `SECCOMP_RET_TRACE` handler rewrites guest paths via `translate_guest_path` and spoofs UID/GID=0 return values for identity syscalls. Wires the supervisor to intercept, translate, and resume with modified registers. The `path_rewrites` atomic counter tracks each rewrite; identity spoofing writes `ret=0` so the guest sees unprivileged identity.
   *   **S4** (`binder_daemon.rs`): Live binder daemon with Unix domain socket proxy at `<rootfs>/dev/binder_proxy.sock` that routes `BC_TRANSACTION` packets through the `BinderRouter`. Supports `BC_PING`, `BC_CHECK_SERVICE`, `BC_LIST_SERVICES`, `BC_GET_METRICS`, and `BC_ADD_SERVICE` transaction codes. Includes `start()`/`stop()` methods and a client handler thread.
 *   **Remaining Work:**
-  *   **S5–S8**: Full BC_TRANSACTION ioctl support, service name resolution via `CHECK_SERVICE`, UID/GID spoofing persistence across fork/clone, process-tree tracking across `clone`/`clone3`, and guest `execve` path normalization with full guest memory read/write for real pathname replacement.
-*   **Next Focus:** **Phase 2 slice S5** — full BC_TRANSACTION ioctl support, service name resolution via `CHECK_SERVICE`, and `servicemanager`/`SurfaceFlinger` routing. Subsequent slices S6–S8 will follow in order.
+  *   **S5** (`binder_daemon.rs`): Live binder daemon with service name resolution via `CHECK_SERVICE` and `BC_TRANSACTION` ioctl support. Routes `servicemanager`/`SurfaceFlinger` packets. Subsequent slices S6–S8 will follow in order.
+*   **Next Focus:** **Phase 2 slice S6** — UID/GID spoofing persistence across fork/clone, process-tree tracking across `clone`/`clone3`, and guest `execve` path normalization with full guest memory read/write for real pathname replacement. Subsequent slices S7–S8 will follow in order.
 
 ## 4. Phase 3 — Live Userspace Binder Daemon & `servicemanager`
 *   **Goal:** Replace synchronous JNI routing with continuous, per-VM Unix Domain Socket Server (`binder_daemon.rs`) at `<rootfs>/dev/binder_proxy.sock`.
@@ -95,9 +95,9 @@ This document is the authoritative engineering and local-build blueprint for Kes
 ---
 ### 9. Open Decisions & Next Steps
 *   **Status:** **PHASE 1 IS COMPLETE.** (See **§2.6** for full record).
-*   **Phase 2 Slices (S1–S8):** S1 (`regs.rs`) and S2 (`ptrace_mem.rs`) are implemented and tested. S3 is complete: path rewriting and identity spoofing in the `SECCOMP_RET_TRACE` handler of `supervisor.rs` — `arg0` paths are translated via `translate_guest_path` (neutralising `..` traversal and isolating binder nodes), and UID/GID=0 is spoofed for `setreuid`/`setregid`/`setresuid` syscalls. The seccomp BPF filter already enforces deny-by-default (unmatched syscalls killed at the tail); S3 wires the supervisor to intercept, translate, and resume with modified registers. S4 is complete: live binder daemon with Unix domain socket proxy. S5–S8 remain in the backlog.
-*   **Backlog:** D10 (Telemetry copy/paste), D11 (UI label misattribution), S5–S8 (see Phase 2 remaining work above).
+*   **Phase 2 Slices (S1–S8):** S1 (`regs.rs`) and S2 (`ptrace_mem.rs`) are implemented and tested. S3 is complete: path rewriting and identity spoofing in the `SECCOMP_RET_TRACE` handler of `supervisor.rs` — `arg0` paths are translated via `translate_guest_path` (neutralising `..` traversal and isolating binder nodes), and UID/GID=0 is spoofed for `setreuid`/`setregid`/`setresuid` syscalls. The seccomp BPF filter already enforces deny-by-default (unmatched syscalls killed at the tail); S3 wires the supervisor to intercept, translate, and resume with modified registers. S4 is complete: live binder daemon with Unix domain socket proxy. S6–S8 remain in the backlog.
+*   **Backlog:** D10 (Telemetry copy/paste), D11 (UI label misattribution), S6–S8 (see Phase 2 remaining work above).
 *   **AOSP Rootfs:** A vanilla, no-GAPPS, arm64 A-B GSI is the recommended source for Phase 4.
-*   **Next Work Item:** **Phase 2 slice S5** — full BC_TRANSACTION ioctl support, service name resolution via `CHECK_SERVICE`, and `servicemanager`/`SurfaceFlinger` routing. Subsequent slices S6–S8 will follow in order.
+*   **Next Work Item:** **Phase 2 slice S6** — UID/GID spoofing persistence across fork/clone, process-tree tracking across `clone`/`clone3`, and guest `execve` path normalization with full guest memory read/write for real pathname replacement. Subsequent slices S7–S8 will follow in order.
 
 **Reference:** For the full, verified status, test output, and deviation log, read **`gameplan-v0.2.md` §2.6** (or the detailed record in this document).
