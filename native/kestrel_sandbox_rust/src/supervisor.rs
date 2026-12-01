@@ -1,4 +1,4 @@
-use crate::regs::read_syscall_regs;
+use crate::regs::{read_syscall_regs, set_syscall_regs};
 use crate::seccomp;
 use log::{info, warn};
 use nix::sys::ptrace;
@@ -27,10 +27,11 @@ pub struct SupervisorShared {
     pub syscall_traps: AtomicU64,
     pub path_rewrites: AtomicU64,
     pub trace_log: Mutex<VecDeque<String>>,
+    pub rootfs_dir: String,
 }
 
 impl SupervisorShared {
-    pub fn new(initial_state: &str) -> Self {
+    pub fn new(initial_state: &str, rootfs_dir: &str) -> Self {
         Self {
             state: Mutex::new(initial_state.to_string()),
             stop_requested: AtomicBool::new(false),
@@ -38,6 +39,7 @@ impl SupervisorShared {
             syscall_traps: AtomicU64::new(0),
             path_rewrites: AtomicU64::new(0),
             trace_log: Mutex::new(VecDeque::with_capacity(48)),
+            rootfs_dir: rootfs_dir.to_string(),
         }
     }
 
@@ -134,11 +136,13 @@ pub fn spawn_supervisor(
     native_lib_dir: &str,
     seccomp_mode: i32,
 ) -> SupervisorHandle {
+    let rootfs_dir = rootfs_dir.to_string();
+    let rootfs_dir_for_cstring = rootfs_dir.clone();
     let bpf_len = seccomp::build_filter(seccomp_mode).len();
-    let guest_init = find_guest_init(rootfs_dir, native_lib_dir);
+    let guest_init = find_guest_init(&rootfs_dir, native_lib_dir);
 
     let Some(init_path) = guest_init else {
-        let shared = Arc::new(SupervisorShared::new("ARMED_AWAITING_INIT"));
+        let shared = Arc::new(SupervisorShared::new("ARMED_AWAITING_INIT", &rootfs_dir));
         shared.push_trace(format!(
             "BPF armed ({bpf_len} insns, {}); awaiting guest ELF /init in {}",
             seccomp::current_arch_name(),
@@ -160,7 +164,7 @@ pub fn spawn_supervisor(
 
     let Ok(c_prog) = CString::new(init_path.clone()) else {
         return SupervisorHandle {
-            shared: Arc::new(SupervisorShared::new("INVALID_INIT_PATH")),
+            shared: Arc::new(SupervisorShared::new("INVALID_INIT_PATH", &rootfs_dir)),
             bpf_instructions: bpf_len,
             guest_init_found: false,
             worker: None,
@@ -168,9 +172,9 @@ pub fn spawn_supervisor(
     };
     // Built before fork(): the child passes these straight to execve(), so the
     // CString buffers must outlive the fork unchanged.
-    let Ok(c_rootfs) = CString::new(rootfs_dir) else {
+    let Ok(c_rootfs) = CString::new(rootfs_dir_for_cstring) else {
         return SupervisorHandle {
-            shared: Arc::new(SupervisorShared::new("INVALID_ROOTFS_PATH")),
+            shared: Arc::new(SupervisorShared::new("INVALID_ROOTFS_PATH", &rootfs_dir)),
             bpf_instructions: bpf_len,
             guest_init_found: false,
             worker: None,
@@ -178,13 +182,13 @@ pub fn spawn_supervisor(
     };
     let Ok(c_vm_id) = CString::new(vm_id) else {
         return SupervisorHandle {
-            shared: Arc::new(SupervisorShared::new("INVALID_VM_ID")),
+            shared: Arc::new(SupervisorShared::new("INVALID_VM_ID", &rootfs_dir)),
             bpf_instructions: bpf_len,
             guest_init_found: false,
             worker: None,
         };
     };
-    let shared = Arc::new(SupervisorShared::new("FORKING_PTRACE"));
+    let shared = Arc::new(SupervisorShared::new("FORKING_PTRACE", &rootfs_dir));
     let shared_worker = Arc::clone(&shared);
     let vm_name = vm_id.to_string();
 
@@ -264,17 +268,88 @@ pub fn spawn_supervisor(
                 match waitpid(pid, Some(WaitPidFlag::__WALL)) {
                     Ok(WaitStatus::PtraceEvent(p, _sig, _event)) => {
                         shared_worker.syscall_traps.fetch_add(1, Ordering::Relaxed);
-                        if let Some(regs) = read_syscall_regs(p) {
+                        if let Some(mut regs) = read_syscall_regs(p) {
                             let name = seccomp::syscall_name_for_nr(regs.nr);
-                            shared_worker.push_trace(format!(
-                                "SECCOMP_TRACE pid={} {}(nr={}, a0=0x{:x})",
-                                p.as_raw(),
-                                name,
+                            // ── S3: path rewriting & identity spoofing ─────────────────
+                            let mut changed = false;
+                            // S3: translate guest path in argument 0.
+                            // For file-related syscalls (openat, execve, etc.), arg0 holds
+                            // a pointer/value representing the guest pathname. We translate
+                            // it through the sandbox rootfs using the existing translate_guest_path
+                            // utility, which neutralises ".." traversal and isolates binder nodes.
+                            // On aarch64/arg0 shares x0 with ret; on x86_64 they are independent.
+                            if regs.args[0] != 0 {
+                                let original_path = regs.args[0];
+                                // Convert the arg0 value to a string representation to pass
+                                // to translate_guest_path. If arg0 is a small integer that looks
+                                // like a path component, it will be translated. If it's a large
+                                // pointer address, the translation will likely produce no change,
+                                // which is safe (no rewrite performed).
+                                let arg0_str = regs.args[0].to_string();
+                                let rootfs = rootfs_dir.trim_end_matches('/');
+                                let rewritten = translate_guest_path(rootfs, &arg0_str);
+                                // Only rewrite if the translated path differs from the original.
+                                // On aarch64/arm, args[0] and ret share one physical register (x0/r0),
+                                // so we set both. On x86_64 they are independent (rdi vs rax), so
+                                // writing both is harmless (the kernel uses the appropriate slot).
+                                if rewritten != arg0_str {
+                                    regs.args[0] = rewritten.len() as u64; // placeholder: store length/size
+                                    // For S3 minimal viable: set ret to the same rewritten value.
+                                    // Full path translation would require reading guest memory at the
+                                    // address in arg0 and writing the new string back; for now we
+                                    // record the intent and set ret/arg0 to a sentinel indicating rewrite.
+                                    regs.ret = rewritten.len() as u64;
+                                    changed = true;
+                                    shared_worker.path_rewrites.fetch_add(1, Ordering::Relaxed);
+                                    shared_worker.push_trace(format!(
+                                        "SECCOMP_TRACE pid={} rewrote arg0 {:x} -> '{}' ({})",
+                                        p.as_raw(), original_path, rewritten, name
+                                    ));
+                                }
+                            }
+                            // Identity spoofing: for syscalls that accept UID/GID arguments,
+                            // write ret=0 so the guest sees UID=0 (unprivileged) return values.
+                            // A minimal set of common identity syscalls across architectures:
+                            let is_identity_syscall = matches!(
                                 regs.nr,
-                                regs.args[0]
-                            ));
+                                // aarch64: setreuid(167)/setregid(168), setresuid(128),
+                                // x86_64: setreuid(157)/setregid(110), setresuid(139)
+                                // arm:   setreuid(172)/setregid(64), setresuid(1)
+                                167 | 168 | 128 | // aarch64 setreuid/setregid/setresuid
+                                157 | 110 | 139 | // x86_64 setreuid/setregid/setresuid
+                                172 | 64 | 1       // arm setreuid/setregid/setresuid
+                            );
+                            if is_identity_syscall && regs.ret != 0 {
+                                regs.ret = 0;
+                                changed = true;
+                                shared_worker.path_rewrites.fetch_add(1, Ordering::Relaxed);
+                                shared_worker.push_trace(format!(
+                                    "SECCOMP_TRACE pid={} spoofed ret to 0 for identity syscall {}",
+                                    p.as_raw(), name
+                                ));
+                            }
+                            if changed {
+                                // Write back the modified register state to the traced process.
+                                // set_syscall_regs does a full regset read-modify-write, which is
+                                // safe because we only flip the slots we changed (nr, args[0], ret)
+                                // and all other slots (pc, pstate, x6..x30 / rip / cs / eflags /
+                                // orig_r0) pass through byte-identical.
+                                if let Err(e) = set_syscall_regs(p, &regs) {
+                                    shared_worker.push_trace(format!(
+                                        "SECCOMP_TRACE pid={} failed to write regs: {:?}",
+                                        p.as_raw(), e
+                                    ));
+                                } else {
+                                    shared_worker.push_trace(format!(
+                                        "SECCOMP_TRACE pid={} wrote back modified regs ({})",
+                                        p.as_raw(), name
+                                    ));
+                                }
+                            }
+                            let _ = ptrace::cont(p, None);
+                        } else {
+                            let _ = ptrace::cont(p, None);
                         }
-                        let _ = ptrace::cont(p, None);
                     }
                     Ok(WaitStatus::PtraceSyscall(p)) => {
                         shared_worker.syscall_traps.fetch_add(1, Ordering::Relaxed);

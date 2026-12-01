@@ -1,3 +1,4 @@
+mod binder_daemon;
 mod binder_proxy;
 mod ptrace_mem;
 mod regs;

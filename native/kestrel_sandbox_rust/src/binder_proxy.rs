@@ -37,6 +37,7 @@ impl BinderRouter {
             "package",
             "sensorservice",
             "window",
+            "servicemanager",
         ];
         for (idx, name) in defaults.iter().enumerate() {
             services.insert((*name).to_string(), (idx + 1) as u32);
