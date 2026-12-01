@@ -44,35 +44,72 @@ pub mod arch_aarch64 {
     /// Covers bionic process startup (which runs before `main`), the
     /// `kestrel_init` launcher itself, and liblog's logd socket traffic.
     /// Deny-by-default is preserved for process-control and privileged
-    /// syscalls: `ptrace`, `clone`/`clone3`/`fork`/`vfork`, `mount`/`umount2`,
-    /// `pivot_root`, `chroot`, `kexec_load`, `delete_module`, `init_module`,
-    /// `bpf`, `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
-    /// Filesystem-navigation and stat syscalls are deliberately left in
-    /// `TRACE_CORE` so Phase 2 can rewrite/spoof them.
+    /// syscalls: `ptrace`, `mount`/`umount2`, `pivot_root`, `chroot`,
+    /// `kexec_load`, `delete_module`, `init_module`, `bpf`,
+    /// `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
+    /// Process creation (`clone`/`clone3`) and the identity syscalls live in
+    /// `TRACE_CORE`, so they are trapped rather than allowed. Filesystem-
+    /// navigation and stat syscalls are likewise left in `TRACE_CORE` so
+    /// Phase 2 can rewrite/spoof them.
     ///
     /// Numbers verified against NDK r27 `asm-generic/unistd.h` (aarch64).
     pub const LAUNCHER_ALLOW: &[u32] = &[
         // process: prctl, getppid, getpid, gettid, tgkill, exit, exit_group,
-        //          set_tid_address, set_robust_list
-        167, 173, 172, 178, 131, 93, 94, 96, 99,
+        //          set_tid_address, set_robust_list, restart_syscall
+        167, 173, 172, 178, 131, 93, 94, 96, 99, 128,
         // signals: rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend
         134, 135, 139, 133,
         // memory: mprotect, madvise, mremap
         226, 233, 216,
-        // stdio/io: writev, readv, lseek, fcntl, fstat
-        66, 65, 62, 25, 80,
+        // stdio/io: writev, readv, pread64, lseek, fcntl, fstat
+        66, 65, 67, 62, 25, 80,
         // liblog -> logd unix socket: socket, sendto, sendmsg, setsockopt,
         // getsockopt
         198, 206, 211, 208, 209,
         // misc (bionic startup/allocator): getrandom, sched_getaffinity, ppoll,
-        //                                  faccessat2, rseq, sched_yield
-        278, 123, 73, 439, 293, 124,
+        //                                  rseq, sched_yield
+        278, 123, 73, 293, 124,
     ];
 
     pub const TRACE_CORE: &[u32] = &[
-        56, 48, 78, 34, 35, 38, 276, 221, 29, 203, 200, 49, 50, 17, 79, 291,
-    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, newfstatat, statx
-    pub const TRACE_NS_EXTRA: &[u32] = &[174, 175, 160]; // getuid, geteuid, uname
+        56, 48, 78, 34, 35, 38, 276, 221, 29, 203, 200, 49, 50, 17, 79, 291, 220, 435, 174, 175,
+        176, 177, 148, 150, 158, 160, 90, 439, 281, 437,
+    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, newfstatat, statx, clone, clone3, getuid, geteuid, getgid, getegid, getresuid, getresgid, getgroups, uname, capget, faccessat2, execveat, openat2
+
+    /// Index-parallel to `TRACE_CORE`: `TRACE_NAMES[i]` names `TRACE_CORE[i]`,
+    /// so appending to one requires appending to the other at the same index.
+    pub const TRACE_NAMES: &[&str] = &[
+        "openat",
+        "faccessat",
+        "readlinkat",
+        "mkdirat",
+        "unlinkat",
+        "renameat",
+        "renameat2",
+        "execve",
+        "ioctl",
+        "connect",
+        "bind",
+        "chdir",
+        "fchdir",
+        "getcwd",
+        "newfstatat",
+        "statx",
+        "clone",
+        "clone3",
+        "getuid",
+        "geteuid",
+        "getgid",
+        "getegid",
+        "getresuid",
+        "getresgid",
+        "getgroups",
+        "uname",
+        "capget",
+        "faccessat2",
+        "execveat",
+        "openat2",
+    ];
 }
 
 #[cfg(any(test, target_arch = "arm"))]
@@ -86,10 +123,12 @@ pub mod arch_arm {
     /// Covers bionic process startup (which runs before `main`), the
     /// `kestrel_init` launcher itself, and liblog's logd socket traffic.
     /// Deny-by-default is preserved for process-control and privileged
-    /// syscalls: `ptrace`, `clone`/`clone3`/`fork`/`vfork`, `mount`/`umount2`,
-    /// `pivot_root`, `chroot`, `kexec_load`, `delete_module`, `init_module`,
-    /// `bpf`, `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
-    /// Filesystem-navigation and stat syscalls are deliberately left in
+    /// syscalls: `ptrace`, `mount`/`umount2`, `pivot_root`, `chroot`,
+    /// `kexec_load`, `delete_module`, `init_module`, `bpf`,
+    /// `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
+    /// Process creation (`clone`/`clone3`/`fork`/`vfork`) and the identity
+    /// syscalls live in `TRACE_CORE`, so they are trapped rather than allowed.
+    /// Filesystem-navigation and stat syscalls are likewise left in
     /// `TRACE_CORE` so Phase 2 can rewrite/spoof them.
     ///
     /// lp32 keeps both the plain and 64-bit variants where bionic's
@@ -98,27 +137,76 @@ pub mod arch_arm {
     /// `arm-linux-androideabi/asm/unistd-eabi.h`.
     pub const LAUNCHER_ALLOW: &[u32] = &[
         // process: prctl, getppid, getpid, gettid, tgkill, exit, exit_group,
-        //          set_tid_address, set_robust_list
-        172, 64, 20, 224, 268, 1, 248, 256, 338,
+        //          set_tid_address, set_robust_list, restart_syscall
+        172, 64, 20, 224, 268, 1, 248, 256, 338, 0,
         // signals: rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend
         174, 175, 173, 179,
         // memory: mprotect, madvise, mremap
         125, 220, 163,
-        // stdio/io: writev, readv, lseek + _llseek, fcntl + fcntl64,
+        // stdio/io: writev, readv, pread64, lseek + _llseek, fcntl + fcntl64,
         //           fstat + fstat64 (bionic lp32 issues the 64-bit variants)
-        146, 145, 19, 140, 55, 221, 108, 197,
+        146, 145, 180, 19, 140, 55, 221, 108, 197,
         // liblog -> logd unix socket: socket, sendto, sendmsg, setsockopt,
         // getsockopt
         281, 290, 296, 294, 295,
         // misc (bionic startup/allocator): getrandom, sched_getaffinity, ppoll,
-        //                                  faccessat2, rseq, sched_yield
-        384, 242, 336, 439, 398, 158,
+        //                                  rseq, sched_yield
+        384, 242, 336, 398, 158,
+        // ARM-private kernel helpers: __ARM_NR_set_tls, __ARM_NR_cacheflush
+        0x000f_0005, 0x000f_0002,
     ];
 
     pub const TRACE_CORE: &[u32] = &[
-        322, 334, 332, 323, 328, 329, 382, 11, 54, 283, 282, 12, 133, 183, 327, 397,
-    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, fstatat64, statx
-    pub const TRACE_NS_EXTRA: &[u32] = &[199, 201, 122]; // getuid32, geteuid32, uname
+        322, 334, 332, 323, 328, 329, 382, 11, 54, 283, 282, 12, 133, 183, 327, 397, 120, 435, 2,
+        190, 199, 24, 201, 49, 200, 47, 202, 50, 209, 165, 211, 171, 205, 80, 122, 184, 439, 387,
+        437,
+    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, fstatat64, statx, clone, clone3, fork, vfork, getuid32, getuid, geteuid32, geteuid, getgid32, getgid, getegid32, getegid, getresuid32, getresuid, getresgid32, getresgid, getgroups32, getgroups, uname, capget, faccessat2, execveat, openat2
+
+    /// Index-parallel to `TRACE_CORE`: `TRACE_NAMES[i]` names `TRACE_CORE[i]`,
+    /// so appending to one requires appending to the other at the same index.
+    /// lp32 carries both the 32-bit (`getuid32`) and plain (`getuid`) identity
+    /// variants because bionic may emit either.
+    pub const TRACE_NAMES: &[&str] = &[
+        "openat",
+        "faccessat",
+        "readlinkat",
+        "mkdirat",
+        "unlinkat",
+        "renameat",
+        "renameat2",
+        "execve",
+        "ioctl",
+        "connect",
+        "bind",
+        "chdir",
+        "fchdir",
+        "getcwd",
+        "fstatat64",
+        "statx",
+        "clone",
+        "clone3",
+        "fork",
+        "vfork",
+        "getuid32",
+        "getuid",
+        "geteuid32",
+        "geteuid",
+        "getgid32",
+        "getgid",
+        "getegid32",
+        "getegid",
+        "getresuid32",
+        "getresuid",
+        "getresgid32",
+        "getresgid",
+        "getgroups32",
+        "getgroups",
+        "uname",
+        "capget",
+        "faccessat2",
+        "execveat",
+        "openat2",
+    ];
 }
 
 #[cfg(any(test, target_arch = "x86_64"))]
@@ -132,35 +220,76 @@ pub mod arch_x86_64 {
     /// Covers bionic process startup (which runs before `main`), the
     /// `kestrel_init` launcher itself, and liblog's logd socket traffic.
     /// Deny-by-default is preserved for process-control and privileged
-    /// syscalls: `ptrace`, `clone`/`clone3`/`fork`/`vfork`, `mount`/`umount2`,
-    /// `pivot_root`, `chroot`, `kexec_load`, `delete_module`, `init_module`,
-    /// `bpf`, `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
-    /// Filesystem-navigation and stat syscalls are deliberately left in
+    /// syscalls: `ptrace`, `mount`/`umount2`, `pivot_root`, `chroot`,
+    /// `kexec_load`, `delete_module`, `init_module`, `bpf`,
+    /// `perf_event_open`, `userfaultfd` and `seccomp` are never allowed.
+    /// Process creation (`clone`/`clone3`/`fork`/`vfork`) and the identity
+    /// syscalls live in `TRACE_CORE`, so they are trapped rather than allowed.
+    /// Filesystem-navigation and stat syscalls are likewise left in
     /// `TRACE_CORE` so Phase 2 can rewrite/spoof them.
     ///
     /// Numbers verified against NDK r27 `x86_64-linux-android/asm/unistd_64.h`.
     pub const LAUNCHER_ALLOW: &[u32] = &[
         // process: prctl, getppid, getpid, gettid, tgkill, exit, exit_group,
-        //          set_tid_address, set_robust_list
-        157, 110, 39, 186, 234, 60, 231, 218, 273,
+        //          set_tid_address, set_robust_list, restart_syscall
+        157, 110, 39, 186, 234, 60, 231, 218, 273, 219,
         // signals: rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend
         13, 14, 15, 130,
         // memory: mprotect, madvise, mremap
         10, 28, 25,
-        // stdio/io: writev, readv, lseek, fcntl, fstat
-        20, 19, 8, 72, 5,
+        // stdio/io: writev, readv, pread64, lseek, fcntl, fstat
+        20, 19, 17, 8, 72, 5,
         // liblog -> logd unix socket: socket, sendto, sendmsg, setsockopt,
         // getsockopt
         41, 44, 46, 54, 55,
         // misc (bionic startup/allocator): getrandom, sched_getaffinity, ppoll,
-        //                                  faccessat2, rseq, sched_yield
-        318, 204, 271, 439, 334, 24,
+        //                                  rseq, sched_yield
+        318, 204, 271, 334, 24,
+        // TLS: arch_prctl
+        158,
     ];
 
     pub const TRACE_CORE: &[u32] = &[
-        257, 269, 267, 258, 263, 264, 316, 59, 16, 42, 49, 80, 81, 79, 262, 332,
-    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, newfstatat, statx
-    pub const TRACE_NS_EXTRA: &[u32] = &[102, 107, 63]; // getuid, geteuid, uname
+        257, 269, 267, 258, 263, 264, 316, 59, 16, 42, 49, 80, 81, 79, 262, 332, 56, 435, 57, 58,
+        102, 107, 104, 108, 118, 120, 115, 63, 125, 439, 322, 437,
+    ]; // openat, faccessat, readlinkat, mkdirat, unlinkat, renameat, renameat2, execve, ioctl, connect, bind, chdir, fchdir, getcwd, newfstatat, statx, clone, clone3, fork, vfork, getuid, geteuid, getgid, getegid, getresuid, getresgid, getgroups, uname, capget, faccessat2, execveat, openat2
+
+    /// Index-parallel to `TRACE_CORE`: `TRACE_NAMES[i]` names `TRACE_CORE[i]`,
+    /// so appending to one requires appending to the other at the same index.
+    pub const TRACE_NAMES: &[&str] = &[
+        "openat",
+        "faccessat",
+        "readlinkat",
+        "mkdirat",
+        "unlinkat",
+        "renameat",
+        "renameat2",
+        "execve",
+        "ioctl",
+        "connect",
+        "bind",
+        "chdir",
+        "fchdir",
+        "getcwd",
+        "newfstatat",
+        "statx",
+        "clone",
+        "clone3",
+        "fork",
+        "vfork",
+        "getuid",
+        "geteuid",
+        "getgid",
+        "getegid",
+        "getresuid",
+        "getresgid",
+        "getgroups",
+        "uname",
+        "capget",
+        "faccessat2",
+        "execveat",
+        "openat2",
+    ];
 }
 
 // The generic fallback mirrors the x86_64-shaped numbers, consistent with its
@@ -175,27 +304,34 @@ pub mod arch_generic {
     pub const ALLOW_FAST: &[u32] = &[0, 1, 3];
 
     /// Phase 1 launcher + bionic libc runtime + liblog allow-list (x86_64-
-    /// shaped numbers, like the rest of this fallback table).
+    /// shaped numbers, like the rest of this fallback table). Process creation
+    /// (`clone`/`clone3`/`fork`/`vfork`) and the identity syscalls live in
+    /// `TRACE_CORE`, so they are trapped rather than allowed.
     pub const LAUNCHER_ALLOW: &[u32] = &[
         // process: prctl, getppid, getpid, gettid, tgkill, exit, exit_group,
-        //          set_tid_address, set_robust_list
-        157, 110, 39, 186, 234, 60, 231, 218, 273,
+        //          set_tid_address, set_robust_list, restart_syscall
+        157, 110, 39, 186, 234, 60, 231, 218, 273, 219,
         // signals: rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend
         13, 14, 15, 130,
         // memory: mprotect, madvise, mremap
         10, 28, 25,
-        // stdio/io: writev, readv, lseek, fcntl, fstat
-        20, 19, 8, 72, 5,
+        // stdio/io: writev, readv, pread64, lseek, fcntl, fstat
+        20, 19, 17, 8, 72, 5,
         // liblog -> logd unix socket: socket, sendto, sendmsg, setsockopt,
         // getsockopt
         41, 44, 46, 54, 55,
         // misc (bionic startup/allocator): getrandom, sched_getaffinity, ppoll,
-        //                                  faccessat2, rseq, sched_yield
-        318, 204, 271, 439, 334, 24,
+        //                                  rseq, sched_yield
+        318, 204, 271, 334, 24,
+        // TLS: arch_prctl
+        158,
     ];
 
     pub const TRACE_CORE: &[u32] = &[257, 59, 16];
-    pub const TRACE_NS_EXTRA: &[u32] = &[102, 63];
+
+    /// Index-parallel to `TRACE_CORE`: `TRACE_NAMES[i]` names `TRACE_CORE[i]`,
+    /// so appending to one requires appending to the other at the same index.
+    pub const TRACE_NAMES: &[&str] = &["openat", "execve", "ioctl"];
 }
 
 // Select the active architecture's table; every production path keeps using
@@ -236,52 +372,74 @@ pub fn seccomp_mode_label(mode: i32) -> &'static str {
     }
 }
 
-/// Builds a classic BPF filter (`struct sock_filter`) for Android Linux seccomp-bpf.
-/// - Verifies `AUDIT_ARCH` first to prevent ABI confusion / 32-on-64 syscall smuggling.
-/// - Fast-paths hot I/O & futex syscalls plus the Phase 1 launcher/bionic/liblog
-///   `LAUNCHER_ALLOW` set with `SECCOMP_RET_ALLOW`.
-/// - Traps filesystem, process, socket, and Binder `ioctl` syscalls with `SECCOMP_RET_TRACE`.
-/// - Everything else falls through to `SECCOMP_RET_KILL_PROCESS` (deny-by-default).
-pub fn build_filter(mode: i32) -> Vec<libc::sock_filter> {
-    let mut allow_list: Vec<u32> = Vec::with_capacity(arch::ALLOW_FAST.len() + arch::LAUNCHER_ALLOW.len());
-    allow_list.extend_from_slice(arch::ALLOW_FAST);
-    allow_list.extend_from_slice(arch::LAUNCHER_ALLOW);
-    let mut trace_list: Vec<u32> = arch::TRACE_CORE.to_vec();
-    if mode == 2 {
-        trace_list.extend_from_slice(arch::TRACE_NS_EXTRA);
-    }
+/// Emits the shared BPF layout for one architecture's tables. Kept separate
+/// from `build_filter` so tests can drive a non-active arch's tables through
+/// the exact same program instead of a re-implementation.
+fn build_filter_tables(
+    audit_arch: u32,
+    allow_fast: &[u32],
+    launcher_allow: &[u32],
+    trace_core: &[u32],
+) -> Vec<libc::sock_filter> {
+    let mut allow_list: Vec<u32> = Vec::with_capacity(allow_fast.len() + launcher_allow.len());
+    allow_list.extend_from_slice(allow_fast);
+    allow_list.extend_from_slice(launcher_allow);
 
     let a_len = allow_list.len();
-    let t_len = trace_list.len();
-    let mut prog = Vec::with_capacity(6 + a_len + t_len);
+    let t_len = trace_core.len();
+    let mut prog = Vec::with_capacity(7 + a_len + t_len);
 
     // 0: Load seccomp_data.arch (offset 4)
     prog.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4));
-    // 1: Jump over KILL if arch == AUDIT_ARCH
-    prog.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, arch::AUDIT_ARCH, 1, 0));
+    // 1: Jump over KILL if arch == audit_arch
+    prog.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, audit_arch, 1, 0));
     // 2: Kill if foreign syscall ABI detected
     prog.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
     // 3: Load seccomp_data.nr (offset 0)
     prog.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
 
-    // 4 .. 4+A-1: Fast-path allows
+    // 4 .. 4+A-1: Fast-path allows; jt targets the ALLOW return.
     for (i, &nr) in allow_list.iter().enumerate() {
-        let jump_dist = ((a_len - 1 - i) + t_len) as u8;
+        let jump_dist = (a_len + t_len - i) as u8;
         prog.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, jump_dist, 0));
     }
 
-    // 4+A .. 4+A+T-1: Ptrace-monitored syscalls
-    for (j, &nr) in trace_list.iter().enumerate() {
-        let jump_dist = (t_len - j) as u8;
+    // 4+A .. 4+A+T-1: Ptrace-monitored syscalls; jt targets the TRACE return
+    // and jf stays 0, so the last trace jump falls through into KILL.
+    for (j, &nr) in trace_core.iter().enumerate() {
+        let jump_dist = (t_len + 1 - j) as u8;
         prog.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, jump_dist, 0));
     }
 
+    // Tail: unmatched syscalls are killed (deny-by-default).
+    prog.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
     // ALLOW target
     prog.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     // TRACE target
     prog.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_TRACE));
 
     prog
+}
+
+/// Builds a classic BPF filter (`struct sock_filter`) for Android Linux seccomp-bpf.
+/// - Verifies `AUDIT_ARCH` first to prevent ABI confusion / 32-on-64 syscall smuggling.
+/// - Fast-paths hot I/O & futex syscalls plus the Phase 1 launcher/bionic/liblog
+///   `LAUNCHER_ALLOW` set with `SECCOMP_RET_ALLOW`.
+/// - Traps filesystem, process-creation, identity, socket, and Binder `ioctl`
+///   syscalls with `SECCOMP_RET_TRACE`.
+/// - Everything not listed above falls through to `SECCOMP_RET_KILL_PROCESS`
+///   (deny-by-default).
+///
+/// `_mode` is kept for the supervisor's call sites: mode 2 is filter-identical
+/// to mode 1 until S7 introduces live uid spoofing, so the tables no longer
+/// vary with the mode.
+pub fn build_filter(_mode: i32) -> Vec<libc::sock_filter> {
+    build_filter_tables(
+        arch::AUDIT_ARCH,
+        arch::ALLOW_FAST,
+        arch::LAUNCHER_ALLOW,
+        arch::TRACE_CORE,
+    )
 }
 
 /// Installs a pre-built BPF filter slice on the calling child process (async-signal-safe: zero heap allocations).
@@ -322,50 +480,14 @@ pub fn install_prebuilt_seccomp(filter: &mut [libc::sock_filter]) -> Result<usiz
     Ok(len)
 }
 
-/// Maps a traced syscall number to a human-readable name by index into
-/// `arch::TRACE_CORE`. The name table below is index-aligned with every
-/// architecture's `TRACE_CORE`: appending an entry to a `TRACE_CORE` requires
-/// appending the matching name at the same index here (see
-/// `trace_core_names_stay_index_aligned`).
+/// Maps a traced syscall number to a human-readable name by locating it in
+/// `arch::TRACE_CORE` and returning the parallel `arch::TRACE_NAMES` entry.
+/// Unknown numbers report `"syscall"`.
 pub fn syscall_name_for_nr(nr: u64) -> &'static str {
     let code = nr as u32;
-    if code == arch::TRACE_CORE[0] {
-        "openat"
-    } else if code == arch::TRACE_CORE[1] {
-        "faccessat"
-    } else if code == arch::TRACE_CORE[2] {
-        "readlinkat"
-    } else if code == arch::TRACE_CORE[3] {
-        "mkdirat"
-    } else if code == arch::TRACE_CORE[4] {
-        "unlinkat"
-    } else if code == arch::TRACE_CORE[5] || code == arch::TRACE_CORE[6] {
-        // index 6 is renameat2; the resolver has always reported "renameat"
-        // for both renameat and renameat2 (pre-existing label, preserved).
-        "renameat"
-    } else if code == arch::TRACE_CORE[7] {
-        "execve"
-    } else if code == arch::TRACE_CORE[8] {
-        "ioctl"
-    } else if code == arch::TRACE_CORE[9] {
-        "connect"
-    } else if code == arch::TRACE_CORE[10] {
-        "bind"
-    } else if code == arch::TRACE_CORE[11] {
-        "chdir"
-    } else if code == arch::TRACE_CORE[12] {
-        "fchdir"
-    } else if code == arch::TRACE_CORE[13] {
-        "getcwd"
-    } else if code == arch::TRACE_CORE[14] {
-        // newfstatat (aarch64/x86_64) / fstatat64 (arm)
-        "fstatat"
-    } else if code == arch::TRACE_CORE[15] {
-        "statx"
-    } else if arch::TRACE_NS_EXTRA.contains(&code) {
-        "uid/uname"
-    } else {
-        "syscall"
+    match arch::TRACE_CORE.iter().position(|&x| x == code) {
+        Some(i) => arch::TRACE_NAMES[i],
+        None => "syscall",
     }
 }
 
@@ -374,24 +496,92 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bpf_filter_jumps_land_on_allow_and_trace_returns() {
+    fn bpf_filter_tail_is_kill_allow_trace() {
         let prog = build_filter(1);
-        assert!(prog.len() >= 15);
-        assert_eq!(prog[2].k, SECCOMP_RET_KILL_PROCESS);
-        assert_eq!(prog[prog.len() - 2].k, SECCOMP_RET_ALLOW);
-        assert_eq!(prog[prog.len() - 1].k, SECCOMP_RET_TRACE);
+        let len = prog.len();
+        assert!(len >= 3);
+        assert_eq!(prog[len - 3].k, SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(prog[len - 2].k, SECCOMP_RET_ALLOW);
+        assert_eq!(prog[len - 1].k, SECCOMP_RET_TRACE);
 
-        // Verify fast-path allow instruction 4 lands exactly on SECCOMP_RET_ALLOW
-        let idx4 = 4;
-        let target_allow = idx4 + 1 + prog[idx4].jt as usize;
-        assert_eq!(target_allow, prog.len() - 2);
+        // Every conditional branch, taken or not, must stay inside the program.
+        for (pc, ins) in prog.iter().enumerate() {
+            if ins.code == BPF_JMP | BPF_JEQ | BPF_K {
+                let jt = pc + 1 + ins.jt as usize;
+                let jf = pc + 1 + ins.jf as usize;
+                assert!(jt < len, "jt target {jt} out of bounds at pc {pc}");
+                assert!(jf < len, "jf target {jf} out of bounds at pc {pc}");
+            }
+        }
     }
 
     #[test]
-    fn user_ns_mode_adds_uid_and_uname_traps() {
-        let std_prog = build_filter(1);
-        let ns_prog = build_filter(2);
-        assert_eq!(ns_prog.len(), std_prog.len() + arch::TRACE_NS_EXTRA.len());
+    fn mode_two_is_filter_identical_to_mode_one() {
+        let one = build_filter(1);
+        let two = build_filter(2);
+        assert_eq!(one.len(), two.len());
+        for (i, (a, b)) in one.iter().zip(two.iter()).enumerate() {
+            assert_eq!(
+                (a.code, a.jt, a.jf, a.k),
+                (b.code, b.jt, b.jf, b.k),
+                "instruction {i} differs between mode 1 and mode 2"
+            );
+        }
+    }
+
+    #[test]
+    fn trace_names_parallel_to_trace_core() {
+        for (label, trace, names) in [
+            (
+                "aarch64",
+                arch_aarch64::TRACE_CORE,
+                arch_aarch64::TRACE_NAMES,
+            ),
+            ("arm", arch_arm::TRACE_CORE, arch_arm::TRACE_NAMES),
+            (
+                "x86_64",
+                arch_x86_64::TRACE_CORE,
+                arch_x86_64::TRACE_NAMES,
+            ),
+        ] {
+            assert_eq!(
+                names.len(),
+                trace.len(),
+                "{label}: TRACE_NAMES and TRACE_CORE length mismatch"
+            );
+
+            let mut sorted = trace.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(
+                sorted.len(),
+                trace.len(),
+                "{label}: duplicate syscall number in TRACE_CORE"
+            );
+
+            let mut sorted_names = names.to_vec();
+            sorted_names.sort_unstable();
+            sorted_names.dedup();
+            assert_eq!(
+                sorted_names.len(),
+                names.len(),
+                "{label}: duplicate name in TRACE_NAMES"
+            );
+            for name in names {
+                assert!(!name.is_empty(), "{label}: empty name in TRACE_NAMES");
+            }
+        }
+
+        // The active arch must resolve every entry through the production
+        // resolver to exactly its parallel name.
+        for (i, &nr) in arch::TRACE_CORE.iter().enumerate() {
+            assert_eq!(
+                syscall_name_for_nr(u64::from(nr)),
+                arch::TRACE_NAMES[i],
+                "TRACE_CORE[{i}] ({nr}) resolved to the wrong name"
+            );
+        }
+        assert_eq!(syscall_name_for_nr(0xdead_beef), "syscall");
     }
 
     /// The Phase 1 audit requires `ALLOW_FAST ∪ LAUNCHER_ALLOW` to cover
@@ -412,8 +602,7 @@ mod tests {
     /// Exceptions (symbols genuinely absent from an arch's headers): NONE.
     /// Every required symbol is defined on all three arches — notably
     /// `rt_sigsuspend` (bionic's `pause()` is `sigsuspend64()`, and bionic
-    /// has no `pause` syscall stub at all) and `faccessat2` (bionic's
-    /// `faccessat()` tries it first; seccomp KILL is not ENOSYS).
+    /// has no `pause` syscall stub at all).
     #[test]
     fn launcher_allow_set_covers_required_syscalls() {
         const AARCH64_REQ: &[(&str, &[u32])] = &[
@@ -433,14 +622,15 @@ mod tests {
             ("madvise", &[233]),
             ("mremap", &[216]),
             ("writev", &[66]),
+            ("pread64", &[67]),
             ("lseek", &[62]),
             ("fcntl", &[25]),
             ("fstat", &[80]),
             ("rt_sigsuspend", &[133]),
+            ("restart_syscall", &[128]),
             ("ppoll", &[73]),
             ("socket", &[198]),
             ("sendmsg", &[211]),
-            ("faccessat2", &[439]),
             ("rseq", &[293]),
             ("sched_yield", &[124]),
         ];
@@ -462,6 +652,7 @@ mod tests {
             ("madvise", &[220]),
             ("mremap", &[163]),
             ("writev", &[146]),
+            ("pread64", &[180]),
             // plain or lp32 variant: __NR_lseek (19) / __NR__llseek (140)
             ("lseek", &[19, 140]),
             // plain or lp32 variant: __NR_fcntl (55) / __NR_fcntl64 (221)
@@ -469,10 +660,10 @@ mod tests {
             // plain or lp32 variant: __NR_fstat (108) / __NR_fstat64 (197)
             ("fstat", &[108, 197]),
             ("rt_sigsuspend", &[179]),
+            ("restart_syscall", &[0]),
             ("ppoll", &[336]),
             ("socket", &[281]),
             ("sendmsg", &[296]),
-            ("faccessat2", &[439]),
             ("rseq", &[398]),
             ("sched_yield", &[158]),
         ];
@@ -494,14 +685,16 @@ mod tests {
             ("madvise", &[28]),
             ("mremap", &[25]),
             ("writev", &[20]),
+            ("pread64", &[17]),
             ("lseek", &[8]),
             ("fcntl", &[72]),
             ("fstat", &[5]),
             ("rt_sigsuspend", &[130]),
+            ("restart_syscall", &[219]),
+            ("arch_prctl", &[158]),
             ("ppoll", &[271]),
             ("socket", &[41]),
             ("sendmsg", &[46]),
-            ("faccessat2", &[439]),
             ("rseq", &[334]),
             ("sched_yield", &[24]),
         ];
@@ -543,85 +736,254 @@ mod tests {
             &union(arch_generic::ALLOW_FAST, arch_generic::LAUNCHER_ALLOW),
             X86_64_REQ,
         );
+
+        // ARM-private kernel helpers bionic's TLS setup and runtime need.
+        for nr in [0x000f_0005u32, 0x000f_0002u32] {
+            assert!(
+                arch_arm::LAUNCHER_ALLOW.contains(&nr),
+                "arm: LAUNCHER_ALLOW is missing ARM-private helper {nr:#x}"
+            );
+        }
     }
 
-    /// `syscall_name_for_nr` resolves names by *index* into `arch::TRACE_CORE`,
-    /// so appending an entry to any `TRACE_CORE` without appending the matching
-    /// name at the same index in `syscall_name_for_nr` shifts every later name.
-    ///
-    /// Only one arch module is selected as `arch` per compilation, so:
-    ///  - the active arch's entries are driven through the production resolver
-    ///    and must return their exact expected name, in order;
-    ///  - every other compiled module must expose the same number of entries
-    ///    (and no duplicates), which is what keeps index i meaning the same
-    ///    conceptual syscall in each arch's table.
     #[test]
-    fn trace_core_names_stay_index_aligned() {
-        // Exact sequence `syscall_name_for_nr` must return for indices 0..15.
-        // Index 6 is renameat2 but the resolver has always reported "renameat"
-        // for both renameat and renameat2 (pre-existing label, preserved).
-        const EXPECTED: [&str; 16] = [
-            "openat",
-            "faccessat",
-            "readlinkat",
-            "mkdirat",
-            "unlinkat",
-            "renameat",
-            "renameat",
-            "execve",
-            "ioctl",
-            "connect",
-            "bind",
-            "chdir",
-            "fchdir",
-            "getcwd",
-            "fstatat",
-            "statx",
-        ];
-
-        // Structural parity across the three real architectures.
-        for (label, trace) in [
-            ("aarch64", arch_aarch64::TRACE_CORE),
-            ("arm", arch_arm::TRACE_CORE),
-            ("x86_64", arch_x86_64::TRACE_CORE),
+    fn allow_and_trace_sets_are_disjoint() {
+        for (label, allow_fast, launcher, trace) in [
+            (
+                "aarch64",
+                arch_aarch64::ALLOW_FAST,
+                arch_aarch64::LAUNCHER_ALLOW,
+                arch_aarch64::TRACE_CORE,
+            ),
+            (
+                "arm",
+                arch_arm::ALLOW_FAST,
+                arch_arm::LAUNCHER_ALLOW,
+                arch_arm::TRACE_CORE,
+            ),
+            (
+                "x86_64",
+                arch_x86_64::ALLOW_FAST,
+                arch_x86_64::LAUNCHER_ALLOW,
+                arch_x86_64::TRACE_CORE,
+            ),
         ] {
+            for &nr in allow_fast.iter().chain(launcher.iter()) {
+                assert!(
+                    !trace.contains(&nr),
+                    "{label}: syscall {nr} is both allowed and traced"
+                );
+            }
+        }
+    }
+
+    /// Minimal interpreter for the opcodes `build_filter_tables` emits: load a
+    /// 32-bit word from seccomp_data, compare A to an immediate, return an
+    /// action. Panics on anything unexpected so the tests stay honest.
+    fn eval(prog: &[libc::sock_filter], arch: u32, nr: u32) -> u32 {
+        let mut a = 0u32;
+        let mut pc = 0usize;
+        for _ in 0..10_000 {
+            let ins = prog.get(pc).expect("BPF pc out of bounds");
+            match ins.code {
+                code if code == BPF_LD | BPF_W | BPF_ABS => {
+                    a = match ins.k {
+                        0 => nr,
+                        4 => arch,
+                        other => panic!("unsupported BPF load offset {other}"),
+                    };
+                    pc += 1;
+                }
+                code if code == BPF_JMP | BPF_JEQ | BPF_K => {
+                    let offset = if a == ins.k {
+                        ins.jt as usize
+                    } else {
+                        ins.jf as usize
+                    };
+                    pc += 1 + offset;
+                }
+                code if code == BPF_RET | BPF_K => return ins.k,
+                other => panic!("unsupported BPF opcode {other:#x} at pc {pc}"),
+            }
+        }
+        panic!("BPF program exceeded 10000 steps");
+    }
+
+    fn assert_arch_actions(
+        label: &str,
+        audit_arch: u32,
+        allow_fast: &[u32],
+        launcher: &[u32],
+        trace: &[u32],
+    ) {
+        let prog = build_filter_tables(audit_arch, allow_fast, launcher, trace);
+
+        for &nr in allow_fast.iter().chain(launcher.iter()) {
             assert_eq!(
-                trace.len(),
-                EXPECTED.len(),
-                "{label}: TRACE_CORE length drifted from the name table"
+                eval(&prog, audit_arch, nr),
+                SECCOMP_RET_ALLOW,
+                "{label}: allowed syscall {nr} did not evaluate to ALLOW"
             );
-            let mut sorted = trace.to_vec();
-            sorted.sort_unstable();
-            sorted.dedup();
+        }
+        for &nr in trace {
             assert_eq!(
-                sorted.len(),
-                trace.len(),
-                "{label}: duplicate syscall number in TRACE_CORE"
+                eval(&prog, audit_arch, nr),
+                SECCOMP_RET_TRACE,
+                "{label}: traced syscall {nr} did not evaluate to TRACE"
             );
+        }
+        assert_eq!(
+            eval(&prog, audit_arch, 0xdead_beef),
+            SECCOMP_RET_KILL_PROCESS,
+            "{label}: unknown syscall did not evaluate to KILL_PROCESS"
+        );
+        // A foreign ABI must be killed even for an otherwise-allowed number.
+        assert_eq!(
+            eval(&prog, 0xdead_beef, allow_fast[0]),
+            SECCOMP_RET_KILL_PROCESS,
+            "{label}: foreign audit arch did not evaluate to KILL_PROCESS"
+        );
+    }
+
+    #[test]
+    fn bpf_allows_and_traces_every_listed_syscall() {
+        assert_arch_actions(
+            "aarch64",
+            arch_aarch64::AUDIT_ARCH,
+            arch_aarch64::ALLOW_FAST,
+            arch_aarch64::LAUNCHER_ALLOW,
+            arch_aarch64::TRACE_CORE,
+        );
+        assert_arch_actions(
+            "arm",
+            arch_arm::AUDIT_ARCH,
+            arch_arm::ALLOW_FAST,
+            arch_arm::LAUNCHER_ALLOW,
+            arch_arm::TRACE_CORE,
+        );
+        assert_arch_actions(
+            "x86_64",
+            arch_x86_64::AUDIT_ARCH,
+            arch_x86_64::ALLOW_FAST,
+            arch_x86_64::LAUNCHER_ALLOW,
+            arch_x86_64::TRACE_CORE,
+        );
+    }
+
+    #[test]
+    fn bpf_kills_denied_syscalls() {
+        const AARCH64_DENIED: &[u32] =
+            &[117, 40, 39, 41, 51, 104, 105, 106, 280, 241, 282, 277];
+        const ARM_DENIED: &[u32] = &[26, 21, 52, 218, 61, 347, 128, 129, 386, 364, 388, 383];
+        const X86_64_DENIED: &[u32] =
+            &[101, 165, 166, 155, 161, 246, 175, 176, 321, 298, 323, 317];
+
+        for (label, audit_arch, allow_fast, launcher, trace, denied) in [
+            (
+                "aarch64",
+                arch_aarch64::AUDIT_ARCH,
+                arch_aarch64::ALLOW_FAST,
+                arch_aarch64::LAUNCHER_ALLOW,
+                arch_aarch64::TRACE_CORE,
+                AARCH64_DENIED,
+            ),
+            (
+                "arm",
+                arch_arm::AUDIT_ARCH,
+                arch_arm::ALLOW_FAST,
+                arch_arm::LAUNCHER_ALLOW,
+                arch_arm::TRACE_CORE,
+                ARM_DENIED,
+            ),
+            (
+                "x86_64",
+                arch_x86_64::AUDIT_ARCH,
+                arch_x86_64::ALLOW_FAST,
+                arch_x86_64::LAUNCHER_ALLOW,
+                arch_x86_64::TRACE_CORE,
+                X86_64_DENIED,
+            ),
+        ] {
+            let prog = build_filter_tables(audit_arch, allow_fast, launcher, trace);
+            for &nr in denied {
+                assert_eq!(
+                    eval(&prog, audit_arch, nr),
+                    SECCOMP_RET_KILL_PROCESS,
+                    "{label}: denied syscall {nr} did not evaluate to KILL_PROCESS"
+                );
+            }
+        }
+    }
+
+    /// Live end-to-end check on the host (x86_64): an installed filter must
+    /// ALLOW `getpid`, fail a traced `openat` with ENOSYS when no tracer is
+    /// attached, and SIGSYS-kill a child that issues a denied syscall.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn installed_filter_allows_traps_and_kills() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        fn wait_status(pid: libc::pid_t) -> libc::c_int {
+            let mut status: libc::c_int = 0;
+            let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+            assert_eq!(rc, pid, "waitpid failed");
+            status
         }
 
-        // The generic fallback intentionally keeps its original 3 entries; on a
-        // generic target its entries must still resolve through the first 3
-        // names of the shared table.
-        if arch::ARCH_NAME == "generic" {
-            assert_eq!(arch::TRACE_CORE.len(), 3);
-        } else {
-            assert_eq!(arch::TRACE_CORE.len(), EXPECTED.len());
+        // Child 1: allowed and traced syscalls. The filter is built before the
+        // fork so the child only performs raw syscalls (no allocation).
+        let mut filter = build_filter(1);
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            if install_prebuilt_seccomp(&mut filter).is_err() {
+                unsafe { libc::_exit(10) };
+            }
+            if unsafe { libc::syscall(libc::SYS_getpid) } <= 0 {
+                unsafe { libc::_exit(11) };
+            }
+            let fd = unsafe {
+                libc::syscall(
+                    libc::SYS_openat,
+                    -100i64,
+                    c"/kestrel-nonexistent".as_ptr(),
+                    0,
+                    0,
+                )
+            };
+            if fd != -1 {
+                unsafe { libc::_exit(12) };
+            }
+            let errno = unsafe { *libc::__errno_location() };
+            unsafe { libc::_exit(if errno == libc::ENOSYS { 0 } else { 13 }) };
         }
+        let status = wait_status(child);
+        let exit = ExitStatus::from_raw(status);
+        assert_eq!(exit.code(), Some(0), "child 1 failed: {exit:?}");
 
-        // Active arch: every entry must resolve through the production
-        // resolver to the exact expected name for its index.
-        for (i, &nr) in arch::TRACE_CORE.iter().enumerate() {
-            let name = syscall_name_for_nr(u64::from(nr));
-            assert!(!name.is_empty(), "TRACE_CORE[{i}] ({nr}) has an empty name");
-            assert_ne!(
-                name, "syscall",
-                "TRACE_CORE[{i}] ({nr}) is unnamed — TRACE_CORE and syscall_name_for_nr drifted apart"
-            );
-            assert_eq!(
-                name, EXPECTED[i],
-                "TRACE_CORE[{i}] ({nr}) resolved to the wrong name (index shift)"
-            );
+        // Child 2: a denied syscall must kill the whole process with SIGSYS.
+        let mut filter = build_filter(1);
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            if install_prebuilt_seccomp(&mut filter).is_err() {
+                unsafe { libc::_exit(20) };
+            }
+            unsafe { libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0) };
+            // ptrace is denied; reaching here means the filter let it through.
+            unsafe { libc::_exit(21) };
         }
+        let status = wait_status(child);
+        let exit = ExitStatus::from_raw(status);
+        assert!(
+            exit.signal().is_some(),
+            "child 2 was not signalled: {exit:?}"
+        );
+        assert_eq!(
+            exit.signal(),
+            Some(libc::SIGSYS),
+            "child 2 did not die with SIGSYS"
+        );
     }
 }
