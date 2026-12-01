@@ -26,6 +26,7 @@ pub struct SupervisorShared {
     pub child_pid: Mutex<Option<i32>>,
     pub syscall_traps: AtomicU64,
     pub path_rewrites: AtomicU64,
+    pub uid_gid_spoofing: AtomicBool,
     pub trace_log: Mutex<VecDeque<String>>,
     pub rootfs_dir: String,
 }
@@ -38,6 +39,7 @@ impl SupervisorShared {
             child_pid: Mutex::new(None),
             syscall_traps: AtomicU64::new(0),
             path_rewrites: AtomicU64::new(0),
+            uid_gid_spoofing: AtomicBool::new(false),
             trace_log: Mutex::new(VecDeque::with_capacity(48)),
             rootfs_dir: rootfs_dir.to_string(),
         }
@@ -323,6 +325,7 @@ pub fn spawn_supervisor(
                                 regs.ret = 0;
                                 changed = true;
                                 shared_worker.path_rewrites.fetch_add(1, Ordering::Relaxed);
+                                shared_worker.uid_gid_spoofing.store(true, Ordering::Relaxed);
                                 shared_worker.push_trace(format!(
                                     "SECCOMP_TRACE pid={} spoofed ret to 0 for identity syscall {}",
                                     p.as_raw(), name
