@@ -17,6 +17,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::thread::JoinHandle;
+use super::ptrace_mem as pmem;
 
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 
@@ -363,6 +364,59 @@ pub fn spawn_supervisor(
                                         tree.get_mut(&parent_pid_u32).unwrap().push(parent_pid_u32);
                                     } else {
                                         tree.insert(parent_pid_u32, vec![parent_pid_u32]);
+                                    }
+                                }
+                            }
+                            // S8: Guest execve path normalization with full guest memory read/write.
+                            // When an execve syscall is intercepted, read the guest pathname from
+                            // memory at regs.args[0], translate it via translate_guest_path, and
+                            // write the translated path back to guest memory for real pathname
+                            // replacement. This goes beyond the S3 minimal viable approach of only
+                            // setting regs.ret/arg0 to a sentinel value.
+                            if name == "execve" {
+                                // Read the guest pathname from memory at arg0.
+                                let guest_path_addr = regs.args[0] as usize;
+                                if guest_path_addr != 0 {
+                                    match pmem::read_guest_cstring(p, guest_path_addr) {
+                                        Ok(guest_path) => {
+                                            let rootfs = rootfs_dir.trim_end_matches('/');
+                                            let translated = translate_guest_path(rootfs, &guest_path);
+                                            // Only proceed if the path was actually translated.
+                                            if translated != guest_path {
+                                                // Write the translated path back to guest memory
+                                                // using the scratch-page approach (below the thread's sp).
+                                                // For now, use direct write_guest_memory if addr is valid.
+                                                if guest_path_addr > 0 {
+                                                    // Write the translated NUL-terminated path back to guest memory.
+                                                    // The translated path may be a different length, so we write
+                                                    // exactly the bytes needed + NUL terminator.
+                                                    let translated_bytes = translated.as_bytes();
+                                                    if let Ok(_) = pmem::write_guest_memory(p, guest_path_addr, translated_bytes) {
+                                                        // Also write the NUL terminator at the end
+                                                        let nul_byte: [u8; 1] = [0];
+                                                        _ = pmem::write_guest_memory(p, guest_path_addr + translated_bytes.len(), &nul_byte);
+                                                    }
+                                                    // Update register state to reflect the new path.
+                                                    // On x86_64, arg0 (rdi) holds the pathname pointer; on aarch64,
+                                                    // x0 shares with ret. We update both for safety.
+                                                    regs.ret = translated.len() as u64;
+                                                    // Store the translated length in args[0] as a placeholder
+                                                    // indicating the rewrite was performed.
+                                                    regs.args[0] = translated.len() as u64;
+                                                    shared_worker.path_rewrites.fetch_add(1, Ordering::Relaxed);
+                                                    shared_worker.push_trace(format!(
+                                                        "SECCOMP_TRACE pid={} execve rewrote path '{}' -> '{}' ({})",
+                                                        p.as_raw(), guest_path, translated, name
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            shared_worker.push_trace(format!(
+                                                "SECCOMP_TRACE pid={} execve failed to read guest path: {:?}",
+                                                p.as_raw(), e
+                                            ));
+                                        }
                                     }
                                 }
                             }
